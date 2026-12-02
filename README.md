@@ -19,9 +19,12 @@ source env.sh
 | `rescore.py` | 已有生成结果的离线重评 |
 | `review.py` | 本地浏览器谱面与音频审核 |
 | `tools/coverage_report.py` | 联合数据 `(mode, P, R)` 覆盖缺口统计 |
+| `tools/unify_corpus.py` | 跨源去重并按 `v0.4.1` 统一标注为 `data/unified-v041/` |
 
 ## 数据链接与当前状态
 
+- 完整数据资产盘点与统一分布见 [docs/DATA_INVENTORY.md](docs/DATA_INVENTORY.md)。
+- `data/unified-v041/`：统一去重标注后的总单声部库（279,472 条 `classified` + 213,648 条 `uncovered`）。
 - `data/pretrain-v1` → 复用 `../RWKV-7/data/pretrain-v1`（`dual-gradient-v0.4.1` 重标预训练语料，610,602 条训练样本；条件仅含 `major` / `natural_minor` 与 15% `*` 屏蔽）
 - `data/joint-v041-r5` → 复用 `../RWKV-7/data/joint-v041-r5`（46,757 条联合微调数据，含 27 首 R5 候选）
 - 当前尚未启动从头训练，无检查点。
