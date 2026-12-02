@@ -1,0 +1,24 @@
+# Big artifacts, datasets, caches, checkpoints, and run outputs
+/data/
+/models/
+/runs/
+/.cache/
+/.venv/
+/.pytest_cache/
+
+__pycache__/
+*.py[cod]
+*.pt
+*.pth
+*.bin
+*.safetensors
+*.jsonl
+*.log
+*.abc
+*.mid
+*.musicxml
+*.wav
+*.pdf
+*.png
+.env
+.env.*

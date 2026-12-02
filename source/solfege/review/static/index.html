@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>R5 · 视唱审核</title><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head>
+<body>
+<header class="topbar"><div class="brand"><span class="logo">R5</span><div><strong>视唱审核</strong><small>节奏补充 · v0.4.1</small></div></div><div class="progress"><span id="progress-text">正在载入…</span><progress id="progress" value="0" max="40"></progress></div><a class="download" href="/review.csv">下载审核表 ↗</a></header>
+<div class="workspace">
+<aside class="sidebar"><div class="sidebar-head"><h2>候选曲目</h2><span id="total"></span></div>
+<label class="sr-only" for="filter">筛选审核状态</label><select id="filter"><option value="all">全部曲目</option><option value="pending">待审核</option><option value="true">已通过</option><option value="false">未通过</option></select>
+<div id="candidate-list" class="candidate-list" aria-label="候选列表"></div><p class="sidebar-note">每首约 24 秒<br>先听全曲，再看谱复听难点。</p></aside>
+<main id="main" aria-busy="true"><div class="piece-heading"><div><p class="eyebrow">RHYTHM STUDIES / 人工审核</p><h1 id="piece-title">载入候选…</h1><div id="piece-tags" class="tags"></div></div><span id="position" class="position"></span></div>
+<section class="score-card"><div class="score-top"><span>完整谱面 · 4/4 · 8 小节</span><div id="file-links" class="file-links"></div></div><img id="score" alt="候选曲目谱面"><div class="audio-area"><div class="audio-label"><strong>参考试听</strong><span>合成音色 · ♩ = 80</span></div><audio id="audio" controls preload="metadata"></audio><label class="speed-label" for="speed">速度<select id="speed"><option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option></select></label></div></section>
+<section class="notes-card"><h2>这首重点听哪里</h2><p id="edits"></p><p id="cadence"></p><details><summary>审核标准</summary><p>节奏：三连音与普通细分切换是否清楚，新增的同音重复是否生硬，是否适合作为视唱练习。</p><p>乐句：旋律与停顿是否连贯，末小节能否自然接入，是否突然收尾。</p><p>1 不可用 · 2 需大改 · 3 需小改 · 4 可用 · 5 优秀。难度高本身不应扣分。</p></details></section>
+<div class="navigation"><button id="previous" type="button">← 上一首</button><span>切换曲目时会保存当前填写内容</span><button id="next" type="button">下一首 →</button></div>
+</main>
+<aside class="review-panel"><div class="panel-title"><h2>我的审核</h2><span id="save-state" role="status">未填写</span></div>
+<form id="review-form"><label class="field-label" for="reviewer">审核人</label><input id="reviewer" name="reviewer" maxlength="80" placeholder="姓名或昵称，只需填一次" autocomplete="name">
+<fieldset><legend>节奏质量</legend><p class="field-help">切换清楚、重复音自然、适合练习</p><div id="rhythm-ratings" class="ratings"></div></fieldset>
+<fieldset><legend>乐句质量</legend><p class="field-help">旋律连贯，停顿与收尾自然</p><div id="phrase-ratings" class="ratings"></div></fieldset>
+<fieldset><legend>审核结论</legend><div class="decisions"><label><input type="radio" name="accepted" value="" checked><span>待定</span></label><label><input type="radio" name="accepted" value="true"><span>通过</span></label><label><input type="radio" name="accepted" value="false"><span>不通过</span></label></div><p class="field-help">通过须两项均 ≥4 分，并填写审核人。</p></fieldset>
+<label class="field-label" for="comments">备注 <span class="optional">选填</span></label><textarea id="comments" name="comments" rows="4" maxlength="4000" placeholder="例如：第 7 小节重复音生硬；末小节收得突然"></textarea>
+<p id="message" role="alert" class="message"></p><div class="save-actions"><button id="save" type="submit">保存</button><button id="save-next" class="primary" type="button">保存并下一首 →</button></div><p class="save-note">结果保存在本机，刷新后仍可继续。<br>审核通过后，再统一导入训练数据。</p></form></aside>
+</div>
+</body></html>
