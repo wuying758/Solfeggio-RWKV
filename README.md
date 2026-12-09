@@ -55,11 +55,11 @@ CUDA_VISIBLE_DEVICES="" pytest tests -q
 
 ## Data & Training Notes
 
-- **Large artifacts stay outside Git**: `data/`, `models/`, `runs/`, and `.cache/` are ignored by [`.gitignore`](.gitignore).
+- **Large artifacts & external raw corpora stay outside Git**: `data/`, `models/`, `runs/`, and `.cache/` are ignored by [`.gitignore`](.gitignore). Note that `tools/unify_corpus.py`, `tools/ingest_rare_modes.py`, and `tools/ingest_lossless_r5.py` are corpus-building utilities that read raw upstream ABC/MusicXML pools (and external `xml2abc.py`) from the parent workspace (`../data/` and `../RWKV-7/data/`); raw third-party datasets are not bundled here.
 - **Corpus unification (`data/unified-v041/`)**: `371,502` classified monophonic melodies (`+ 275,907` uncovered) spanning 26 sources under `dual-gradient-v0.4.1`; full breakdown in [`docs/DATA_INVENTORY.md`](docs/DATA_INVENTORY.md).
 - **Pretrain v2 (`data/pretrain-v2/`)**: `2,785,847` key-augmented training examples across `222,935` unique clusters (~`1.48B` supervised tokens), `1,779` multi-style validation tunes, `585` test tunes, and `70` reserved modal/`R5` holdout groups (`368` rows) excluded from pretraining.
 - **Training configs**: see [`configs/README.md`](configs/README.md) (`configs/pretrain-v2-w768.json` trains `12L × 768d` with `micro_batch=8, accumulation=2` and `40,000` updates).
 
 ## License
 
-See [`LICENSES.md`](LICENSES.md) and [`source/solfege/backends/x070/LICENSE.upstream`](source/solfege/backends/x070/LICENSE.upstream) for upstream RWKV-7 (`x070`) Apache-2.0 attribution and local component boundaries.
+Licensed under the **Apache License 2.0** — see [`LICENSE`](LICENSE), [`LICENSES.md`](LICENSES.md), and [`source/solfege/backends/x070/LICENSE.upstream`](source/solfege/backends/x070/LICENSE.upstream).

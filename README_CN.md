@@ -55,11 +55,11 @@ CUDA_VISIBLE_DEVICES="" pytest tests -q
 
 ## 数据规模与训练说明
 
-- **大体积文件不入库**：`data/`、`models/`、`runs/` 与 `.cache/` 均已由 [`.gitignore`](.gitignore) 忽略。
+- **大体积文件与外部原始语料不入库**：`data/`、`models/`、`runs/` 与 `.cache/` 均已由 [`.gitignore`](.gitignore) 忽略。其中 `tools/unify_corpus.py`、`tools/ingest_rare_modes.py`、`tools/ingest_lossless_r5.py` 用于从原始多源 ABC/MusicXML 数据目录（及外部转换脚本 `xml2abc.py`）重建语料，默认读取同级工作目录 `../data/` 与 `../RWKV-7/data/`；第三方原始曲库需自行准备，本仓库不包含原始数据文件。
 - **统一语料库（`data/unified-v041/`）**：共 `371,502` 条已分级单声部旋律（另含 `275,907` 条 `uncovered`），覆盖 26 个数据源，详见 [`docs/DATA_INVENTORY.md`](docs/DATA_INVENTORY.md)。
 - **第二版预训练集（`data/pretrain-v2/`）**：覆盖 `222,935` 个独立音乐聚类，13 调展开后包含 `2,785,847` 条训练样本（约 `14.76 亿` 监督 tokens）、`1,779` 条全风格验证样本、`585` 条测试样本，以及独立留出的 `70` 组 / `368` 条五声、中古调式与自然 `R5` 评测集。
 - **训练配置**：详见 [`configs/README.md`](configs/README.md)（其中 [`configs/pretrain-v2-w768.json`](configs/pretrain-v2-w768.json) 为 `12L × 768d` 主力预训练配置，`micro_batch=8, accumulation=2`，共 `40,000` 步）。
 
 ## 开源许可
 
-上游 RWKV-7（`x070`）采用 Apache-2.0 协议，组件边界与归属说明见 [`LICENSES.md`](LICENSES.md) 与 [`source/solfege/backends/x070/LICENSE.upstream`](source/solfege/backends/x070/LICENSE.upstream)。
+本项目采用 **Apache License 2.0** 开源，详见根目录 [`LICENSE`](LICENSE)、[`LICENSES.md`](LICENSES.md) 与上游声明 [`source/solfege/backends/x070/LICENSE.upstream`](source/solfege/backends/x070/LICENSE.upstream)。

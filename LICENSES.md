@@ -1,5 +1,6 @@
-# 上游代码
+# Licenses & Attribution
 
-RWKV-7 x070 模型和 CUDA 算子源自 BlinkDL/RWKV-LM，许可见 `source/solfege/backends/x070/LICENSE.upstream`。
-
-本地改动包括屏蔽损失、训练循环、数据读取和条件编码。上传的完整代码包保存在工作区 `old/2026-10-31/uploads/`，原服务器工程保存在 `old/2026-10-31/server-project/`。
+- **Project Code**: Licensed under the **Apache License, Version 2.0** (see [`LICENSE`](LICENSE)).
+- **RWKV-7 (`x070`) Architecture & CUDA Kernels**: Originated from [BlinkDL/RWKV-LM](https://github.com/BlinkDL/RWKV-LM) under the Apache License 2.0 (see [`source/solfege/backends/x070/LICENSE.upstream`](source/solfege/backends/x070/LICENSE.upstream)).
+- **Local Modifications**: Masked music cross-entropy training objective, lossless ABC event tokenizer & parser, `dual-gradient-v0.4.1` difficulty rubric, conditional & modal generation contracts, CUDAGraph recurrent inference, corpus unification/deduplication pipeline, and review/evaluation tooling.
+- **External Corpora**: Raw third-party music corpora (ABC / MusicXML / MIDI collections) are not redistributed in this repository and remain subject to their respective upstream dataset licenses.
