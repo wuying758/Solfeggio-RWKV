@@ -1,5 +1,7 @@
 # Solfeggio-RWKV
 
+**English** | [简体中文](README_CN.md)
+
 Controllable monophonic sight-singing & ABC notation melody generation powered by **RWKV-7 (`x070`)**, featuring dual-gradient pitch/rhythm difficulty grading (`P1–P5 × R1–R5`, [standard-v0.4.1](source/solfege/rules/standard-v0.4.1.md)), modal tonality support (Chinese pentatonic `gong/shang/jue/zhi/yu` and church modes `dorian/phrygian/lydian/mixolydian`), custom BF16 CUDA training kernels, and CUDAGraph recurrent decoding.
 
 ## Project Structure
