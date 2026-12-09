@@ -17,6 +17,22 @@ CLASSICAL = (
     "humdrum_mozart",
     "openscore_lieder",
 )
+SOURCE_WEIGHTS = {
+    **{source: 8 for source in (*CLASSICAL, "lieder", "dcml", "mtd", "asap", "seils")},
+    "chinese_folk_omr": 4,
+    "chinese_folk_anthology": 4,
+    "jrp": 4,
+    "project_1520s": 4,
+    "r5-review": 4,
+    "humdrum": 2,
+    "humdrum_full": 2,
+    "deep_ear_fact": 2,
+}
+
+
+def source_weight(source: str) -> int:
+    """Sampling weight per independent group to balance pretraining styles."""
+    return SOURCE_WEIGHTS.get(source, 1)
 
 
 class CorpusStream:
@@ -49,8 +65,8 @@ class CorpusStream:
             raise ValueError("empty training or validation")
         cumulative = 0
         for gid in self.group_ids:
-            source = next(iter(self.groups[gid])).split(":", 1)[0]
-            cumulative += 8 if source in CLASSICAL else 1
+            weight = max(source_weight(sid.split(":", 1)[0]) for sid in self.groups[gid])
+            cumulative += weight
             self.weights.append(cumulative)
         self.total_weight = cumulative
 

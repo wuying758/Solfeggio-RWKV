@@ -4,7 +4,7 @@ from collections import defaultdict
 import json
 import re
 from solfege.notation.events import ABCEventTokenizer, lex_abc
-from solfege.notation.parser import analyze_abc, key_signature
+from solfege.notation.parser import analyze_abc, key_signature, ordinary_clef
 from solfege.rules.score import label_score
 
 LETTERS = "CDEFGAB"
@@ -68,14 +68,20 @@ def transpose(abc, shift):
         raise ValueError("key state not supported for augmentation")
     field = keys[0]
     value = field.value[2:].strip()
-    match = re.match("([A-Ga-g](?:#|b)?)(.*)", value)
-    if not match or any(
-        (
-            re.fullmatch("(?:\\^{1,2}|_{1,2}|=)[A-Ga-g]", part) or part == "exp"
-            for part in match[2].split()
-        )
-    ):
-        raise ValueError("custom key signature unsupported for augmentation")
+    if value != "none" and ordinary_clef(value):
+        clef_suffix = " " + value
+        mode_part = ""
+    else:
+        clef_suffix = ""
+        match = re.match("([A-Ga-g](?:#|b)?)(.*)", value)
+        if not match or any(
+            (
+                re.fullmatch("(?:\\^{1,2}|_{1,2}|=)[A-Ga-g]", part) or part == "exp"
+                for part in match[2].split()
+            )
+        ):
+            raise ValueError("custom key signature unsupported for augmentation")
+        mode_part = match[2]
     root = original["melody"]["key"]
     if root is None:
         raise ValueError("missing tonic")
@@ -86,7 +92,7 @@ def transpose(abc, shift):
         target_midi - (NATURAL[new_root[0]] + new_root.count("#") - new_root.count("b"))
     ) // 12 - 1
     diatonic = (octave - 4) * 7 + LETTERS.index(new_root[0]) - LETTERS.index(root[0])
-    new_value = new_root + match[2]
+    new_value = new_root + mode_part + clef_suffix
     mode_meta = original["melody"]["mode"]
     _, _, signature = key_signature(new_value, mode_meta)
     replacements = {(field.start, field.end): "K:" + new_value + "\n"}

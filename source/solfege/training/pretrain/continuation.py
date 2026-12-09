@@ -18,7 +18,7 @@ from solfege.rules.score import STANDARD
 from solfege.training.core.data import validate_row
 from solfege.training.core.schema import SegmentRef
 from solfege.training.io import canonical, read, write
-from solfege.training.pretrain.stream import CLASSICAL, CorpusStream
+from solfege.training.pretrain.stream import CorpusStream, source_weight
 from solfege.training.tonal.release import read_entry, verify_tonal
 
 FORMAT = "rwkv-abc-continuation-v1"
@@ -179,7 +179,7 @@ class ContinuationStream:
             self.replay.append([[dict(source="corpus", ref=asdict(ref)) for ref in refs]
                                 for _, refs in sorted(parents.items())])
             source = next(iter(parents)).split(":", 1)[0]
-            weight += 8 if source in CLASSICAL else 1
+            weight += source_weight(source)
             self.weights.append(weight)
         self.validation = [e for e in read(self.tonal / "index.json")
                            if e["role"] == "development_fact"]
