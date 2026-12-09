@@ -30,7 +30,7 @@ WQ_ROOT = ROOT.parent
 sys.path.insert(0, str(ROOT / "source"))
 
 from solfege.generation.conditions import FACT_MODES
-from solfege.notation.events import ABCEventTokenizer
+from solfege.notation.events import ABCEventTokenizer, lex_abc
 from solfege.notation.parser import analyze_abc
 from solfege.notation.tonality import MODES
 from solfege.rules.score import STANDARD, label_score
@@ -47,7 +47,26 @@ def _tok() -> ABCEventTokenizer:
     return _TOK
 
 
-def _compatible_fact_modes(parsed: dict) -> list[str]:
+def _strip_dollar_linebreaks(abc: str) -> str:
+    """Replace ABC `$` staff-linebreak tokens with newlines cleanly."""
+    if "$" not in abc and "linebreak" not in abc:
+        return abc
+    try:
+        events = lex_abc(abc)
+    except ValueError:
+        return abc
+    chunks = []
+    for e in events:
+        if e.kind == "RAW" and e.value == "$":
+            chunks.append("\n")
+        elif e.kind in ("FIELD_OTHER", "INLINE_OTHER") and "linebreak" in e.value:
+            continue
+        else:
+            chunks.append(e.value)
+    return "".join(chunks)
+
+
+def _compat_modes(parsed: dict) -> list[str]:
     notes = [n for n in parsed["notation_notes"] if n["pitch"] is not None]
     main = [n for n in notes if not n["grace"]]
     if not main:
@@ -90,7 +109,7 @@ def _process_item(job: tuple) -> tuple:
     if not isinstance(abc_raw, str) or not abc_raw.strip():
         return ("reject", pool_name, source, "empty")
     try:
-        abc = abc_raw if fast_pretrain else normalize(abc_raw)
+        abc = abc_raw if fast_pretrain else normalize(_strip_dollar_linebreaks(abc_raw))
     except (ValueError, TypeError) as exc:
         return ("reject", pool_name, source, f"lex_error:{str(exc).split(':')[0][:60]}")
 
@@ -111,7 +130,7 @@ def _process_item(job: tuple) -> tuple:
 
     fp_digest = hashlib.blake2b(fp.encode("utf-8"), digest_size=16).hexdigest()
     token_len = len(_tok().encode(abc)) if status == "classified" else None
-    compat = _compatible_fact_modes(parsed) if status == "classified" else []
+    compat = _compat_modes(parsed) if status == "classified" else []
 
     record = dict(
         id=f"{source}:{source_id}",
@@ -130,10 +149,53 @@ def _process_item(job: tuple) -> tuple:
     return (status, pool_name, source, record)
 
 
+def _iter_handoff_dir(
+    directory: Path,
+    tag_prefix: str,
+    pool_name: str,
+    unseen,
+    completed: set[str] | None = None,
+    *,
+    src_keys: tuple[str, str] = ("source", "collection"),
+    only_dollar: bool = False,
+    limit_per_file: int | None = None,
+):
+    if not directory.is_dir():
+        return
+    for p in sorted(directory.glob("*.jsonl")):
+        tag = f"{tag_prefix}:{p.name}"
+        if p.stat().st_size == 0 or (completed and tag in completed):
+            continue
+        stem = p.stem
+        if tag_prefix == "deep_ear" and stem.startswith("repair-"):
+            fallback_src = stem.split("-")[1]
+        else:
+            fallback_src = stem.split("-")[0]
+        jobs = []
+        with p.open("rb") as f:
+            for idx, raw_line in enumerate(f):
+                if only_dollar and b"$" not in raw_line:
+                    continue
+                row = json.loads(raw_line)
+                src = row.get(src_keys[0]) or row.get(src_keys[1]) or fallback_src
+                sid = str(row.get("id", f"{stem}_{idx}"))
+                gid = str(row.get("score_id") or sid)
+                abc = row.get("abc", "")
+                if not unseen(abc):
+                    continue
+                jobs.append((pool_name, src, sid, f"{src}:{gid}", "candidate", True, abc, None))
+                if limit_per_file and len(jobs) >= limit_per_file:
+                    break
+        if jobs:
+            yield tag, jobs
+
+
 def _iter_file_groups(
     completed: set[str],
     seen_raw: set[bytes],
     limit_per_file: int | None = None,
+    *,
+    only_dollar: bool = False,
 ):
     def unseen(abc_text: str) -> bool:
         if not isinstance(abc_text, str) or not abc_text.strip():
@@ -144,143 +206,120 @@ def _iter_file_groups(
         seen_raw.add(h)
         return True
 
-    # 1. Curated & held-out items from joint-v041-r5 via index.json (validation/test before train)
-    joint_dir = WQ_ROOT / "RWKV-7/data/joint-v041-r5"
-    joint_index = joint_dir / "index.json"
-    if joint_index.is_file() and "joint_v041-r5" not in completed:
-        entries = json.loads(joint_index.read_bytes())
-        split_rank = {"validation": 0, "test": 1, "train": 2}
-        entries = sorted(entries, key=lambda e: split_rank.get(e["ref"]["split"], 3))
-        jobs = []
-        with (joint_dir / "examples.jsonl").open("rb") as f:
-            for e in entries:
-                pool = e.get("pool", "joint")
-                ref = e["ref"]
-                split = ref["split"]
-                if pool == "replay" and split == "train":
-                    continue
-                f.seek(ref["byte_offset"])
-                row = json.loads(f.read(ref["byte_length"]))
-                ex = row["example"]
-                if not unseen(ex["source_abc"]):
-                    continue
-                src = ex["provenance"]["sample_id"].split(":", 1)[0]
-                if src.startswith("vy_"):
-                    src = "deep_ear_fact"
-                jobs.append((
-                    f"joint_{pool}",
-                    src,
-                    row["sample_id"],
-                    row["group_id"],
-                    split,
-                    bool(ex.get("is_original_end", True)),
-                    ex["source_abc"],
-                    None,
-                ))
-                if limit_per_file and len(jobs) >= limit_per_file:
-                    break
-        yield "joint_v041-r5", jobs
+    if not only_dollar:
+        # 1. Curated & held-out items from joint-v041-r5 via index.json (validation/test before train)
+        joint_dir = WQ_ROOT / "RWKV-7/data/joint-v041-r5"
+        joint_index = joint_dir / "index.json"
+        if joint_index.is_file() and "joint_v041-r5" not in completed:
+            entries = json.loads(joint_index.read_bytes())
+            split_rank = {"validation": 0, "test": 1, "train": 2}
+            entries = sorted(entries, key=lambda e: split_rank.get(e["ref"]["split"], 3))
+            jobs = []
+            with (joint_dir / "examples.jsonl").open("rb") as f:
+                for e in entries:
+                    pool = e.get("pool", "joint")
+                    ref = e["ref"]
+                    split = ref["split"]
+                    if pool == "replay" and split == "train":
+                        continue
+                    f.seek(ref["byte_offset"])
+                    row = json.loads(f.read(ref["byte_length"]))
+                    ex = row["example"]
+                    if not unseen(ex["source_abc"]):
+                        continue
+                    src = ex["provenance"]["sample_id"].split(":", 1)[0]
+                    if src.startswith("vy_"):
+                        src = "deep_ear_fact"
+                    jobs.append((
+                        f"joint_{pool}",
+                        src,
+                        row["sample_id"],
+                        row["group_id"],
+                        split,
+                        bool(ex.get("is_original_end", True)),
+                        ex["source_abc"],
+                        None,
+                    ))
+                    if limit_per_file and len(jobs) >= limit_per_file:
+                        break
+            yield "joint_v041-r5", jobs
 
-    # 2. pretrain-v1 (validation -> test -> train shift=0)
-    pretrain_dir = WQ_ROOT / "RWKV-7/data/pretrain-v1"
-    for split in ("validation", "test", "train"):
-        tag = f"pretrain_v1:{split}"
-        p = pretrain_dir / f"{split}.jsonl"
-        if not p.is_file() or tag in completed:
-            continue
-        jobs = []
-        with p.open("rb") as f:
-            for raw_line in f:
-                if split == "train" and b'"shift":0' not in raw_line:
-                    continue
-                row = json.loads(raw_line)
-                if split == "train" and row.get("shift", 0) != 0:
-                    continue
-                abc = row["training_abc"][len(row["prefix"]) :]
-                if not unseen(abc):
-                    continue
-                jobs.append((
-                    "pretrain_v1",
-                    row["source"],
-                    row["source_id"],
-                    row["group_id"],
-                    split,
-                    bool(row.get("is_original_end", True)),
-                    abc,
-                    row["label"],
-                ))
-                if limit_per_file and len(jobs) >= limit_per_file:
-                    break
-        yield tag, jobs
-
-    # 3. data/processed/*.jsonl (native keys)
-    proc_dir = WQ_ROOT / "data/processed"
-    if proc_dir.is_dir():
-        for p in sorted(proc_dir.glob("*.jsonl")):
-            tag = f"processed:{p.stem}"
-            if tag in completed:
+        # 2. pretrain-v1 (validation -> test -> train shift=0)
+        pretrain_dir = WQ_ROOT / "RWKV-7/data/pretrain-v1"
+        for split in ("validation", "test", "train"):
+            tag = f"pretrain_v1:{split}"
+            p = pretrain_dir / f"{split}.jsonl"
+            if not p.is_file() or tag in completed:
                 continue
-            src = p.stem
             jobs = []
             with p.open("rb") as f:
-                for idx, raw_line in enumerate(f):
+                for raw_line in f:
+                    if split == "train" and b'"shift":0' not in raw_line:
+                        continue
                     row = json.loads(raw_line)
-                    sid = str(row.get("id", f"{src}_{idx}"))
-                    abc = row.get("abc", "")
+                    if split == "train" and row.get("shift", 0) != 0:
+                        continue
+                    abc = row["training_abc"][len(row["prefix"]) :]
                     if not unseen(abc):
                         continue
-                    jobs.append(("processed", src, sid, f"{src}:{sid}", "candidate", True, abc, None))
+                    jobs.append((
+                        "pretrain_v1",
+                        row["source"],
+                        row["source_id"],
+                        row["group_id"],
+                        split,
+                        bool(row.get("is_original_end", True)),
+                        abc,
+                        row["label"],
+                    ))
                     if limit_per_file and len(jobs) >= limit_per_file:
                         break
             yield tag, jobs
+
+        # 3. data/processed/*.jsonl (native keys)
+        proc_dir = WQ_ROOT / "data/processed"
+        if proc_dir.is_dir():
+            for p in sorted(proc_dir.glob("*.jsonl")):
+                tag = f"processed:{p.stem}"
+                if tag in completed:
+                    continue
+                src = p.stem
+                jobs = []
+                with p.open("rb") as f:
+                    for idx, raw_line in enumerate(f):
+                        row = json.loads(raw_line)
+                        sid = str(row.get("id", f"{src}_{idx}"))
+                        abc = row.get("abc", "")
+                        if not unseen(abc):
+                            continue
+                        jobs.append(("processed", src, sid, f"{src}:{sid}", "candidate", True, abc, None))
+                        if limit_per_file and len(jobs) >= limit_per_file:
+                            break
+                yield tag, jobs
 
     # 4. deep-ear-handoff v-yidiao C/ (clean upstream conversion)
-    de_dir = WQ_ROOT / "data/raw/deep-ear-handoff/handoff/v-yidiao/score-grade/C"
-    if de_dir.is_dir():
-        for p in sorted(de_dir.glob("*.jsonl")):
-            tag = f"deep_ear:{p.name}"
-            if p.stat().st_size == 0 or tag in completed:
-                continue
-            stem = p.stem
-            fallback_src = stem.split("-")[1] if stem.startswith("repair-") else stem.split("-")[0]
-            jobs = []
-            with p.open("rb") as f:
-                for idx, raw_line in enumerate(f):
-                    row = json.loads(raw_line)
-                    src = row.get("collection") or row.get("source") or fallback_src
-                    sid = str(row.get("id", f"{stem}_{idx}"))
-                    gid = str(row.get("score_id") or sid)
-                    abc = row.get("abc", "")
-                    if not unseen(abc):
-                        continue
-                    jobs.append(("deep_ear_handoff", src, sid, f"{src}:{gid}", "candidate", True, abc, None))
-                    if limit_per_file and len(jobs) >= limit_per_file:
-                        break
-            yield tag, jobs
+    yield from _iter_handoff_dir(
+        WQ_ROOT / "data/raw/deep-ear-handoff/handoff/v-yidiao/score-grade/C",
+        "deep_ear",
+        "deep_ear_handoff",
+        unseen,
+        None if only_dollar else completed,
+        src_keys=("collection", "source"),
+        only_dollar=only_dollar,
+        limit_per_file=limit_per_file,
+    )
 
     # 5. handoff-full-2026-09-26 v-yidiao C/ (local 22-source full conversion)
-    hf_dir = WQ_ROOT / "data/handoff-full-2026-09-26/handoff/v-yidiao/score-grade/C"
-    if hf_dir.is_dir():
-        for p in sorted(hf_dir.glob("*.jsonl")):
-            tag = f"handoff_full:{p.name}"
-            if p.stat().st_size == 0 or tag in completed:
-                continue
-            stem = p.stem
-            fallback_src = stem.split("-")[0]
-            jobs = []
-            with p.open("rb") as f:
-                for idx, raw_line in enumerate(f):
-                    row = json.loads(raw_line)
-                    src = row.get("source") or row.get("collection") or fallback_src
-                    sid = str(row.get("id", f"{stem}_{idx}"))
-                    gid = str(row.get("score_id") or sid)
-                    abc = row.get("abc", "")
-                    if not unseen(abc):
-                        continue
-                    jobs.append(("handoff_full", src, sid, f"{src}:{gid}", "candidate", True, abc, None))
-                    if limit_per_file and len(jobs) >= limit_per_file:
-                        break
-            yield tag, jobs
+    yield from _iter_handoff_dir(
+        WQ_ROOT / "data/handoff-full-2026-09-26/handoff/v-yidiao/score-grade/C",
+        "handoff_full",
+        "handoff_full",
+        unseen,
+        None if only_dollar else completed,
+        src_keys=("source", "collection"),
+        only_dollar=only_dollar,
+        limit_per_file=limit_per_file,
+    )
 
 
 def _batched(iterable, size: int):
@@ -294,79 +333,59 @@ def _batched(iterable, size: int):
         yield batch
 
 
-def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--out", type=Path, default=ROOT / "data/unified-v041")
-    ap.add_argument("--workers", type=int, default=6)
-    ap.add_argument("--limit-per-file", type=int, default=None)
-    ap.add_argument("--resume", action="store_true", help="Resume from existing classified/uncovered JSONLs and completed_files.txt")
-    args = ap.parse_args()
+class SummaryState:
+    """In-memory corpus counters and fingerprint index shared across ingestion tools."""
 
-    out = args.out.resolve()
-    if args.resume:
-        if not out.is_dir():
-            raise FileNotFoundError(f"Cannot resume; directory does not exist: {out}")
-    else:
-        if out.exists():
-            raise FileExistsError(f"Output directory already exists: {out}")
-        out.mkdir(parents=True)
+    def __init__(self) -> None:
+        self.seen_fp: set[bytes] = set()
+        self.seen_raw: set[bytes] = set()
+        self.pool_stats: dict[str, Counter] = defaultdict(Counter)
+        self.source_stats: dict[str, Counter] = defaultdict(Counter)
+        self.reject_reasons: Counter = Counter()
+        self.classified_count = 0
+        self.uncovered_count = 0
+        self.dup_count = 0
+        self.total_scanned = 0
+        self.p_dist: Counter = Counter()
+        self.r_dist: Counter = Counter()
+        self.pr_dist: Counter = Counter()
+        self.mode_dist: Counter = Counter()
+        self.compat_dist: Counter = Counter()
+        self.meter_dist: Counter = Counter()
+        self.bars_dist: Counter = Counter()
+        self.split_dist: Counter = Counter()
+        self.within_1024 = 0
+        self.no_holds_scale_ok = 0
 
-    started = time.monotonic()
-    seen_fp: set[bytes] = set()
-    seen_raw: set[bytes] = set()
-    completed_files: set[str] = set()
-    pool_stats = defaultdict(Counter)
-    source_stats = defaultdict(Counter)
-    reject_reasons = Counter()
-
-    classified_count = 0
-    uncovered_count = 0
-    dup_count = 0
-    total_scanned = 0
-
-    p_dist = Counter()
-    r_dist = Counter()
-    pr_dist = Counter()
-    mode_dist = Counter()
-    compat_dist = Counter()
-    meter_dist = Counter()
-    bars_dist = Counter()
-    split_dist = Counter()
-    within_1024 = 0
-    no_holds_scale_ok = 0
-
-    def record_valid(kind: str, rec: dict) -> None:
-        nonlocal classified_count, uncovered_count, within_1024, no_holds_scale_ok
-        pool_stats[rec["pool"]][f"unique_{kind}"] += 1
-        source_stats[rec["source"]][f"unique_{kind}"] += 1
-        split_dist[rec["split"]] += 1
+    def record_valid(self, kind: str, rec: dict) -> None:
+        self.pool_stats[rec["pool"]][f"unique_{kind}"] += 1
+        self.source_stats[rec["source"]][f"unique_{kind}"] += 1
+        self.split_dist[rec["split"]] += 1
         if kind == "classified":
-            classified_count += 1
+            self.classified_count += 1
             lbl = rec["label"]
             p, r = lbl["pitch"], lbl["rhythm"]
-            p_dist[p] += 1
-            r_dist[r] += 1
-            pr_dist[f"P{p}R{r}"] += 1
-            mode_dist[lbl["tonality"]["mode"]] += 1
+            self.p_dist[p] += 1
+            self.r_dist[r] += 1
+            self.pr_dist[f"P{p}R{r}"] += 1
+            self.mode_dist[lbl["tonality"]["mode"]] += 1
             for cm in rec["compatible_modes"]:
-                compat_dist[cm.split(":", 1)[0]] += 1
-            meter_dist[lbl["meter"]["initial"]] += 1
+                self.compat_dist[cm.split(":", 1)[0]] += 1
+            self.meter_dist[lbl["meter"]["initial"]] += 1
             bars = lbl["length"]["target_bars"]
-            bars_dist["4/8/16" if bars in (4, 8, 16) else "other"] += 1
+            self.bars_dist["4/8/16" if bars in (4, 8, 16) else "other"] += 1
             if (rec.get("token_len") or 9999) <= 1024:
-                within_1024 += 1
+                self.within_1024 += 1
             if not lbl["holds"] and lbl["tonality"]["scale_compatible"] is True:
-                no_holds_scale_ok += 1
+                self.no_holds_scale_ok += 1
         else:
-            uncovered_count += 1
+            self.uncovered_count += 1
 
-    cls_path = out / "classified.jsonl"
-    unc_path = out / "uncovered.jsonl"
-    done_path = out / "completed_files.txt"
-
-    if args.resume:
-        if done_path.is_file():
-            completed_files = {line.strip() for line in done_path.read_text(encoding="utf-8").splitlines() if line.strip()}
+    def load_existing(self, out: Path, *, load_summary_history: bool = False, on_record=None) -> dict:
+        cls_path = out / "classified.jsonl"
+        unc_path = out / "uncovered.jsonl"
+        sum_path = out / "summary.json"
+        base_summary = json.loads(sum_path.read_text(encoding="utf-8")) if load_summary_history and sum_path.is_file() else {}
         for kind, path in (("classified", cls_path), ("uncovered", unc_path)):
             if not path.is_file():
                 continue
@@ -378,98 +397,206 @@ def main() -> None:
                     except json.JSONDecodeError:
                         continue
                     valid_lines.append(raw)
-                    seen_fp.add(bytes.fromhex(rec["fp"]))
-                    seen_raw.add(hashlib.blake2b(rec["abc"].strip().encode("utf-8", "ignore"), digest_size=16).digest())
-                    record_valid(kind, rec)
+                    self.seen_fp.add(bytes.fromhex(rec["fp"]))
+                    self.seen_raw.add(hashlib.blake2b(rec["abc"].strip().encode("utf-8", "ignore"), digest_size=16).digest())
+                    self.record_valid(kind, rec)
+                    if on_record is not None:
+                        on_record(kind, rec)
             if valid_lines and path.stat().st_size != sum(len(x) for x in valid_lines):
                 path.write_bytes(b"".join(valid_lines))
+        if load_summary_history and base_summary:
+            self.total_scanned = int(base_summary.get("total_scanned", 0))
+            self.dup_count = int(base_summary.get("duplicates_dropped", 0))
+            for key in ("by_pool", "by_source"):
+                target_map = self.pool_stats if key == "by_pool" else self.source_stats
+                for name, stats in base_summary.get(key, {}).items():
+                    for field in ("scanned", "rejected", "duplicate"):
+                        if field in stats:
+                            target_map[name][field] = int(stats[field])
+        return base_summary
+
+    def build_summary(self, elapsed: float, *, base_summary: dict | None = None, extra_sections: dict | None = None) -> dict:
+        summary = dict(
+            standard=STANDARD,
+            elapsed_seconds=round(elapsed, 1),
+            total_scanned=self.total_scanned,
+            unique_classified=self.classified_count,
+            unique_uncovered=self.uncovered_count,
+            duplicates_dropped=self.dup_count,
+            classified_within_1024_tokens=self.within_1024,
+            classified_no_holds_scale_compatible=self.no_holds_scale_ok,
+            splits=dict(self.split_dist),
+            pitch_distribution={str(k): self.p_dist[k] for k in sorted(self.p_dist)},
+            rhythm_distribution={str(k): self.r_dist[k] for k in sorted(self.r_dist)},
+            pr_matrix=dict(sorted(self.pr_dist.items())),
+            declared_modes=dict(self.mode_dist.most_common()),
+            compatible_fact_modes=dict(self.compat_dist.most_common()),
+            top_meters=dict(self.meter_dist.most_common(15)),
+            bar_buckets=dict(self.bars_dist),
+            by_pool={k: dict(v) for k, v in sorted(self.pool_stats.items())},
+            by_source={k: dict(v) for k, v in sorted(self.source_stats.items())},
+            top_reject_reasons=(
+                base_summary.get("top_reject_reasons", {})
+                if base_summary is not None
+                else dict(self.reject_reasons.most_common(40))
+            ),
+        )
+        if base_summary:
+            for k in ("dollar_recovery", "rare_mode_ingestion", "lossless_r5_ingestion"):
+                if k in base_summary:
+                    summary[k] = base_summary[k]
+        if extra_sections:
+            summary.update(extra_sections)
+        return summary
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--out", type=Path, default=ROOT / "data/unified-v041")
+    ap.add_argument("--workers", type=int, default=6)
+    ap.add_argument("--limit-per-file", type=int, default=None)
+    ap.add_argument("--resume", action="store_true", help="Resume from existing classified/uncovered JSONLs and completed_files.txt")
+    ap.add_argument("--recover-dollar", action="store_true", help="Scan `$`-containing handoff records, strip `$` linebreaks, append new unique records, and refresh summary.json")
+    args = ap.parse_args()
+
+    out = args.out.resolve()
+    if args.resume and args.recover_dollar:
+        raise ValueError("Choose either --resume or --recover-dollar")
+    if args.resume or args.recover_dollar:
+        if not out.is_dir():
+            raise FileNotFoundError(f"Cannot resume/recover; directory does not exist: {out}")
+    else:
+        if out.exists():
+            raise FileExistsError(f"Output directory already exists: {out}")
+        out.mkdir(parents=True)
+
+    started = time.monotonic()
+    state = SummaryState()
+    completed_files: set[str] = set()
+
+    cls_path = out / "classified.jsonl"
+    unc_path = out / "uncovered.jsonl"
+    done_path = out / "completed_files.txt"
+    sum_path = out / "summary.json"
+    base_summary: dict = {}
+
+    if args.resume or args.recover_dollar:
+        if args.resume and done_path.is_file():
+            completed_files = {line.strip() for line in done_path.read_text(encoding="utf-8").splitlines() if line.strip()}
+        base_summary = state.load_existing(out, load_summary_history=args.recover_dollar)
         print(
             canonical(
                 dict(
-                    stage="resumed",
-                    existing_classified=classified_count,
-                    existing_uncovered=uncovered_count,
+                    stage="recover_dollar" if args.recover_dollar else "resumed",
+                    existing_classified=state.classified_count,
+                    existing_uncovered=state.uncovered_count,
                     completed_files=len(completed_files),
                 )
             ),
             flush=True,
         )
 
-    open_mode = "a" if args.resume else "w"
+    rec_stats = dict(scanned=0, recovered_classified=0, recovered_uncovered=0, duplicate=0, rejected=0)
+    rec_by_source = defaultdict(Counter)
+    rec_rejects = Counter()
+    next_report = 25000
+
+    open_mode = "a" if (args.resume or args.recover_dollar) else "w"
     with (
         cls_path.open(open_mode, encoding="utf-8") as cls_f,
         unc_path.open(open_mode, encoding="utf-8") as unc_f,
         done_path.open(open_mode, encoding="utf-8") as done_f,
         ProcessPoolExecutor(max_workers=args.workers) as executor,
     ):
-        for tag, jobs in _iter_file_groups(completed_files, seen_raw, args.limit_per_file):
+        groups = _iter_file_groups(
+            completed_files,
+            state.seen_raw,
+            args.limit_per_file,
+            only_dollar=args.recover_dollar,
+        )
+        if args.recover_dollar:
+            groups = [("dollar_recovery", (j for _, js in groups for j in js))]
+        for tag, jobs in groups:
             for batch in _batched(jobs, 4096):
                 for res in executor.map(_process_item, batch, chunksize=64):
-                    total_scanned += 1
                     kind, pool_name, source = res[0], res[1], res[2]
-                    pool_stats[pool_name]["scanned"] += 1
-                    source_stats[source]["scanned"] += 1
+                    if args.recover_dollar:
+                        rec_stats["scanned"] += 1
+                        rec_by_source[source]["scanned"] += 1
+                    else:
+                        state.total_scanned += 1
+                        state.pool_stats[pool_name]["scanned"] += 1
+                        state.source_stats[source]["scanned"] += 1
 
                     if kind == "reject":
-                        pool_stats[pool_name]["rejected"] += 1
-                        source_stats[source]["rejected"] += 1
-                        reject_reasons[f"{source}:{res[3]}"] += 1
+                        if args.recover_dollar:
+                            rec_stats["rejected"] += 1
+                            rec_by_source[source]["rejected"] += 1
+                            rec_rejects[f"{source}:{res[3]}"] += 1
+                        else:
+                            state.pool_stats[pool_name]["rejected"] += 1
+                            state.source_stats[source]["rejected"] += 1
+                            state.reject_reasons[f"{source}:{res[3]}"] += 1
                         continue
 
                     rec = res[3]
                     fp = bytes.fromhex(rec["fp"])
-                    if fp in seen_fp:
-                        dup_count += 1
-                        pool_stats[pool_name]["duplicate"] += 1
-                        source_stats[source]["duplicate"] += 1
+                    if fp in state.seen_fp:
+                        if args.recover_dollar:
+                            rec_stats["duplicate"] += 1
+                            rec_by_source[source]["duplicate"] += 1
+                        else:
+                            state.dup_count += 1
+                            state.pool_stats[pool_name]["duplicate"] += 1
+                            state.source_stats[source]["duplicate"] += 1
                         continue
 
-                    seen_fp.add(fp)
-                    record_valid(kind, rec)
+                    state.seen_fp.add(fp)
+                    state.record_valid(kind, rec)
                     (cls_f if kind == "classified" else unc_f).write(canonical(rec) + "\n")
+                    if args.recover_dollar:
+                        rec_stats[f"recovered_{kind}"] += 1
+                        rec_by_source[source][f"recovered_{kind}"] += 1
 
             cls_f.flush()
             unc_f.flush()
-            done_f.write(tag + "\n")
-            done_f.flush()
-            if total_scanned % 25000 < 4096 or tag.startswith(("joint", "pretrain", "processed")):
+            if not args.recover_dollar:
+                done_f.write(tag + "\n")
+                done_f.flush()
+            progress_n = rec_stats["scanned"] if args.recover_dollar else state.total_scanned
+            if progress_n >= next_report or tag.startswith(("joint", "pretrain", "processed")):
+                while progress_n >= next_report:
+                    next_report += 25000
                 print(
                     canonical(
                         dict(
                             tag=tag,
-                            scanned=total_scanned,
-                            classified=classified_count,
-                            uncovered=uncovered_count,
-                            duplicates=dup_count,
+                            scanned=progress_n,
+                            classified=state.classified_count,
+                            uncovered=state.uncovered_count,
+                            duplicates=rec_stats["duplicate"] if args.recover_dollar else state.dup_count,
                             elapsed=round(time.monotonic() - started, 1),
                         )
                     ),
                     flush=True,
                 )
 
-    summary = dict(
-        standard=STANDARD,
-        elapsed_seconds=round(time.monotonic() - started, 1),
-        total_scanned=total_scanned,
-        unique_classified=classified_count,
-        unique_uncovered=uncovered_count,
-        duplicates_dropped=dup_count,
-        classified_within_1024_tokens=within_1024,
-        classified_no_holds_scale_compatible=no_holds_scale_ok,
-        splits=dict(split_dist),
-        pitch_distribution={str(k): p_dist[k] for k in sorted(p_dist)},
-        rhythm_distribution={str(k): r_dist[k] for k in sorted(r_dist)},
-        pr_matrix=dict(sorted(pr_dist.items())),
-        declared_modes=dict(mode_dist.most_common()),
-        compatible_fact_modes=dict(compat_dist.most_common()),
-        top_meters=dict(meter_dist.most_common(15)),
-        bar_buckets=dict(bars_dist),
-        by_pool={k: dict(v) for k, v in sorted(pool_stats.items())},
-        by_source={k: dict(v) for k, v in sorted(source_stats.items())},
-        top_reject_reasons=dict(reject_reasons.most_common(40)),
+    extra = None
+    if args.recover_dollar:
+        extra = {
+            "dollar_recovery": dict(
+                **rec_stats,
+                by_source={k: dict(v) for k, v in sorted(rec_by_source.items())},
+                top_reject_reasons=dict(rec_rejects.most_common(25)),
+            )
+        }
+    summary = state.build_summary(
+        time.monotonic() - started,
+        base_summary=base_summary if args.recover_dollar else None,
+        extra_sections=extra,
     )
-    (out / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(canonical(dict(status="complete", unique_classified=classified_count, unique_uncovered=uncovered_count, elapsed=summary["elapsed_seconds"])))
+    sum_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(canonical(dict(status="complete", unique_classified=state.classified_count, unique_uncovered=state.uncovered_count, elapsed=summary["elapsed_seconds"])))
 
 
 if __name__ == "__main__":
